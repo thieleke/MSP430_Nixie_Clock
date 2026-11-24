@@ -154,9 +154,10 @@ stored in flash and survive reboots.
 * **Run Slot Machine**: runs the effect once, which is also a quick test that every digit works
 * **Diagnostics Mode** with **Diagnostic Digit 1-4** (1 = leftmost), **Diagnostic Blink** and
   **Diagnostic Separator**: while the switch is on, the tubes show the four digits instead of the
-  time, with the chosen blink mode and separator. Use it to check each cathode of each tube, or
-  from Home Assistant to show your own numbers (see below). The front-panel buttons are ignored
-  while it is on. It is always off after a reboot, and its values are not saved.
+  time, with the chosen blink mode and separator. Each digit is `-1` (tube off) or `0`–`9` (show
+  that digit). Use it to check each cathode of each tube, or from Home Assistant to show your own
+  numbers (see below). The front-panel buttons are ignored while it is on. It is always off after
+  a reboot, and its values are not saved.
 * **Night Cathode Conditioning**, **Cathode Conditioning Start / End**, **Run Cathode
   Conditioning**, **Cathode Conditioning Remaining**: see [Cathode conditioning](#cathode-conditioning)
 * **Log Level**: the most detailed messages shown in the log (USB/serial and the web page's log
@@ -176,7 +177,7 @@ fails with an error message and changes nothing.
 
 | Action | Parameters | Does |
 |---|---|---|
-| `show_digits` | `digits` (required), `blink`, `separator`, `timeout` | Shows up to 4 characters instead of the time: `0`–`9`, or space, `-` or `_` for a dark tube. Shorter strings are right-aligned (`"42"` shows as `  42`). `blink` and `separator` work as in the two actions below; leave them empty to keep the current mode. `timeout` > 0 returns to the clock after that many seconds. |
+| `show_digits` | `digits` (required), `blink`, `separator`, `timeout` | Shows up to 4 characters instead of the time: `0`–`9` lights that digit; any other character (space, `-`, `_` or `.`) leaves the tube dark — the IN-12A tube only has digits, so nothing is displayed. Shorter strings are right-aligned (`"42"` shows as `  42`). `blink` and `separator` work as in the two actions below; leave them empty to keep the current mode. `timeout` > 0 returns to the clock after that many seconds. |
 | `set_digit_blink` | `mode`, `tubes` | Blink mode of the shown digits: `steady`, `blink 1 Hz`, `blink 2 Hz` or `double blink`. `tubes` limits the blinking to some tubes, for example `"34"`; empty means all four. |
 | `set_digit_separator` | `mode` | Separator neons while digits are shown: `off`, `on` or `blink`. |
 | `clear_digits` | – | Goes back to the clock. |

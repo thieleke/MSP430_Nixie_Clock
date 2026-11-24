@@ -66,11 +66,13 @@ CONF_REMAINING = "remaining"
 DIAG_BLINK_OPTIONS = ["Steady", "Blink 1 Hz", "Blink 2 Hz", "Double blink"]
 DIAG_SEPARATOR_OPTIONS = ["Off", "On", "Blink"]
 
+# Each diagnostic digit is -1 (tube off / blank) or 0-9 (show that digit).
 _diagnostic_digit_schema = number.number_schema(NixieNumber, icon="mdi:numeric").extend(
-    {cv.Optional(CONF_INITIAL_VALUE, default=0): cv.int_range(min=0, max=9)}
+    {cv.Optional(CONF_INITIAL_VALUE, default=0): cv.int_range(min=-1, max=9)}
 )
 
-# Diagnostics mode switch (not restored: always off after boot) plus one 0-9 number per tube.
+# Diagnostics mode switch (not restored: always off after boot) plus one number per tube
+# (-1 = tube off, 0-9 = show that digit).
 _diagnostics_schema = switch.switch_schema(
     NixieSwitch,
     icon="mdi:test-tube",
@@ -360,7 +362,8 @@ async def to_code(config):
     cg.add(sw.set_parent(var))
     cg.add(var.set_diagnostics_switch(sw))
     for tube, digit_conf in enumerate(diag_conf[CONF_DIGITS]):
-        num = await number.new_number(digit_conf, min_value=0, max_value=9, step=1)
+        # -1 turns the tube off (blank); 0-9 show that digit.
+        num = await number.new_number(digit_conf, min_value=-1, max_value=9, step=1)
         cg.add(num.set_parent(var))
         cg.add(num.set_initial_value(digit_conf[CONF_INITIAL_VALUE]))
         cg.add(num.set_persist(False))

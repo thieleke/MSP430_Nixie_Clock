@@ -752,7 +752,8 @@ bool NixieClock::show_digits(const std::string &digits, const std::string &blink
 
   // Validate everything first, so an invalid call changes nothing.
   if (digits.empty() || digits.size() > NUM_TUBES)
-    return this->fail_("digits must be 1 to 4 characters: 0-9, or space/-/_/. for a blank tube");
+    return this->fail_("digits must be 1 to 4 characters: 0-9 lights a digit, space/-/_/. leaves a "
+                       "tube dark (the IN-12A tube only has digits)");
   uint8_t d[NUM_TUBES]{BLANK, BLANK, BLANK, BLANK};
   const size_t offset = NUM_TUBES - digits.size();  // right-align
   for (size_t i = 0; i < digits.size(); i++) {
@@ -760,7 +761,8 @@ bool NixieClock::show_digits(const std::string &digits, const std::string &blink
     if (c >= '0' && c <= '9') {
       d[offset + i] = c - '0';
     } else if (c != ' ' && c != '-' && c != '_' && c != '.') {
-      return this->fail_("digits must be 1 to 4 characters: 0-9, or space/-/_/. for a blank tube");
+      return this->fail_("digits must be 1 to 4 characters: 0-9 lights a digit, space/-/_/. leaves a "
+                         "tube dark (the IN-12A tube only has digits)");
     }
   }
   uint8_t blink_index = 0;
@@ -774,10 +776,11 @@ bool NixieClock::show_digits(const std::string &digits, const std::string &blink
   if (timeout_s < 0 || timeout_s > 86400)
     return this->fail_("timeout must be 0 (no timeout) to 86400 seconds");
 
-  // Apply.
+  // Apply.  Blank tubes get -1 ("tube off"), which is inside the number's -1..9 range, so the
+  // entity shows a real value instead of "unknown".
   for (uint8_t i = 0; i < NUM_TUBES; i++) {
     if (this->diagnostic_digits_[i] != nullptr)
-      this->diagnostic_digits_[i]->publish_state(d[i] == BLANK ? NAN : static_cast<float>(d[i]));
+      this->diagnostic_digits_[i]->publish_state(d[i] == BLANK ? -1.0f : static_cast<float>(d[i]));
   }
   if (set_blink && this->diagnostic_blink_ != nullptr) {
     this->diagnostic_blink_->set_index_and_save(blink_index);

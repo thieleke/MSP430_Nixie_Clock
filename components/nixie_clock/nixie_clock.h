@@ -123,9 +123,9 @@ class NixieNumber : public number::Number {
   void set_persist(bool persist) { this->persist_ = persist; }
   void restore();
   void set_and_save(float value) { this->control(value); }
-  /// Diagnostic digits: 0-9, or BLANK when the state is NaN ("unknown", set by show_digits).
+  /// Diagnostic digits: 0-9, or BLANK when the state is -1 (tube off) or NaN.
   uint8_t digit_or_blank() const {
-    if (!this->has_state() || std::isnan(this->state))
+    if (!this->has_state() || std::isnan(this->state) || this->state < 0.0f)
       return BLANK;
     return static_cast<uint8_t>(clamp(this->state, 0.0f, 9.0f) + 0.5f);
   }
@@ -227,8 +227,9 @@ class NixieClock : public Component {
   // Each returns false on invalid input and leaves the reason in last_error(); nothing is
   // changed in that case.
 
-  /// Show up to 4 characters and turn diagnostics mode on.  '0'-'9' = digit; ' ', '-', '_' or
-  /// '.' = blank tube.  Shorter strings are right-aligned ("42" -> "  42").
+  /// Show up to 4 characters and turn diagnostics mode on.  '0'-'9' lights that digit; any other
+  /// character (' ', '-', '_' or '.') leaves the tube dark - the IN-12A tube only has digits, so
+  /// nothing is displayed.  Shorter strings are right-aligned ("42" -> "  42").
   /// blink / separator: "" keeps the current mode, otherwise see set_digit_blink() /
   /// set_digit_separator().  timeout_s > 0: back to the clock after that many seconds.
   bool show_digits(const std::string &digits, const std::string &blink = "", const std::string &separator = "",

@@ -133,7 +133,7 @@ api:
       variables:
         digits:
           type: string
-          description: "Up to 4 characters, 0-9; space, - or _ = blank tube. Right-aligned."
+          description: "Up to 4 characters, right-aligned. 0-9 lights that digit; any other character (space, -, _ or .) leaves the tube dark - the IN-12A tube only has digits, so nothing is displayed."
           example: "1234"
         blink:
           type: string
@@ -402,8 +402,9 @@ nixie_clock:
     name: "Display"
   # Diagnostics mode / custom digits (web interface and Home Assistant): while on, the tubes
   # show the four digits below instead of the time (Digit 1 = leftmost), with the blink and
-  # separator modes below.  Used by the show_digits API action, and to test every cathode.
-  # Always off after a reboot; the front-panel buttons are ignored while it is on.
+  # separator modes below.  Each digit is -1 (tube off) or 0-9 (show that digit).  Used by the
+  # show_digits API action, and to test every cathode.  Always off after a reboot; the
+  # front-panel buttons are ignored while it is on.
   diagnostics:
     name: "Diagnostics Mode"
     digits:
