@@ -1,0 +1,555 @@
+# =============================================================================================
+#  ESP32-C3 Super Mini firmware for the "MSP430 Nixie v5" clock board (ESPHome)
+#
+#  Same firmware as nixie-clock.yaml (ESP-WROOM-32), adapted to the ESP32-C3 Super Mini: the
+#  Super Mini is wired to the MSP430's DIP-20 socket, no other circuit changes.
+#  See README-C3.md for the wiring table and the C3-specific notes.
+#
+#  Front panel (same as the original user guide):
+#    Top button    (Settings): step through  Time -> 1 Hour -> 2 Minute -> 3 12/24h ->
+#                              4 LED brightness -> 5 Effect -> 6 Separator -> Time
+#    Bottom button (Up):       change the value of the current setting (hold to auto-repeat)
+#    No button for 5 s:        back to Time mode
+#
+#  Build / flash:   esphome run nixie-clock-c3.yaml
+# =============================================================================================
+
+substitutions:
+  name: nixie-clock
+  friendly_name: Nixie Clock
+
+  # ---- MSP430 socket pin -> ESP32-C3 GPIO -----------------------------------------------------
+  # The three 4017 inputs go on the C3 strapping pins (GPIO2/8/9): they are CMOS inputs, so they
+  # do not pull the strapping pins either way at reset and the C3 always boots normally.
+  pin_res: GPIO8       # MSP430 pin 5  P1.3  -> 4017 RESET (pin 15)   [strapping, on-board LED]
+  pin_clk: GPIO2       # MSP430 pin 6  P1.4  -> 4017 CLK   (pin 14)   [strapping]
+  pin_ena: GPIO9       # MSP430 pin 7  P1.5  -> 4017 ENA   (pin 13)   [strapping, BOOT button]
+  pin_a1: GPIO3        # MSP430 pin 8  P2.0  -> A1B, anode of the RIGHTMOST tube (minute ones)
+  pin_a2: GPIO4        # MSP430 pin 9  P2.1  -> A2B, anode of tube 3 from left (minute tens)
+  pin_a3: GPIO5        # MSP430 pin 10 P2.2  -> A3B, anode of tube 2 from left (hour ones)
+  pin_a4: GPIO6        # MSP430 pin 11 P2.3  -> A4B, anode of the LEFTMOST tube (hour tens)
+  pin_col: GPIO7       # MSP430 pin 12 P2.4  -> COL, INS-1 separator neons
+  pin_led: GPIO10      # MSP430 pin 13 P2.5  -> LED_PWM, backlight LEDs (active low)
+  pin_s1: GPIO0        # MSP430 pin 2  P1.0  -> S1, Settings button (to GND)
+  pin_s2: GPIO1        # MSP430 pin 4  P1.2  -> S2, Up button (to GND)
+  # MSP430 pin 1 DVCC (VCCB) -> 3.3,  pin 20 DVSS -> G
+  # Not connected: pin 16 RST (the Super Mini has its own reset circuit), pin 15 P1.7 VSENSE,
+  #   pins 18/19 XOUT/XIN (crystal Q1), pin 3 P1.1 (J1), pin 14 P1.6, pin 17 TEST
+  # Spare on the Super Mini: GPIO20 (RX), GPIO21 (TX)
+
+  # Boot default only.  The "Time Zone" select (web UI) takes over once settings are restored;
+  # keep its initial_option below pointing at the same zone.
+  timezone: America/Chicago
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  # ---- WiFi DEBUG LOGGING (temporary) ----
+  # USB Serial/JTAG drops log output while no PC has the port open, so the boot-time config dump
+  # (WiFi settings, pins, etc.) is usually lost.  Print it again 10 s and 60 s after boot.
+  # The dump is logged at CONFIG level: it only appears with "Log Level" set to DEBUG or VERBOSE.
+  on_boot:
+    priority: -100
+    then:
+      - delay: 10s
+      - lambda: 'App.schedule_dump_config();'
+      - delay: 50s
+      - lambda: 'App.schedule_dump_config();'
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  cpu_frequency: 160MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # Send the first NTP request immediately instead of after a random 0-5 s delay.
+      CONFIG_LWIP_SNTP_STARTUP_DELAY: n
+      # Use all three NTP servers below (ESP-IDF default: only the first), so a server that
+      # does not answer is skipped.
+      CONFIG_LWIP_SNTP_MAX_SERVERS: "3"
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+# Logs go to the Super Mini's USB-C port (USB Serial/JTAG), leaving GPIO20/21 free.
+# View them with:  esphome logs nixie-clock-c3.yaml   (pick the USB/COM port, not OTA)
+#
+#
+# `level` is the most detailed level compiled in.  The level actually printed is set at run time
+# by the "Log Level" select (web UI / Home Assistant, saved in flash, default INFO).
+# Set it to VERBOSE to debug WiFi: the wifi component then logs every scan result (SSID, BSSID,
+# channel, RSSI, auth mode) and the disconnect reason codes (e.g. AUTH_FAIL / NO_AP_FOUND /
+# 4WAY_HANDSHAKE_TIMEOUT).
+# The `logs:` entries below cap noisy components so the WiFi messages stay readable.  A per-tag
+# entry replaces the select's level for that tag, so only list tags here to turn them DOWN.
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+  level: VERBOSE
+  logs:
+    debug: DEBUG
+    nixie_clock: DEBUG
+    binary_sensor: INFO
+    sensor: INFO
+    text_sensor: INFO
+    select: INFO
+    number: INFO
+    switch: INFO
+    scheduler: INFO
+    component: INFO
+    web_server: INFO
+    web_server_idf: INFO
+    captive_portal: INFO
+    mdns: INFO
+    api: INFO
+    api.service: INFO
+    ota: INFO
+    esphome.ota: INFO
+    sntp: DEBUG
+    time: DEBUG
+
+# Logs chip info and the reset reason at boot.  A reset reason of "Brownout" means the VCCB rail
+# sags during WiFi transmit (see README-C3.md, power supply).
+debug:
+  update_interval: 60s
+
+# ---- Home Assistant API ----------------------------------------------------------------------
+# Add the clock in Home Assistant (Settings > Devices & services > ESPHome).  All web UI entities
+# appear there, plus the actions below (called as esphome.<device name>_<action>, e.g.
+# esphome.nixie_clock_show_digits).  Each action reports invalid input back as an error.
+# `reboot_timeout: 0s`: do not reboot every 15 minutes while Home Assistant is not connected.
+# Encryption is recommended: generate a key (https://esphome.io/components/api/), put it in
+# secrets.yaml as api_encryption_key and uncomment the two lines below.
+api:
+  reboot_timeout: 0s
+  # encryption:
+  #   key: !secret api_encryption_key
+  actions:
+    # Show arbitrary digits (turns Diagnostics Mode on).
+    - action: show_digits
+      description: Show up to 4 digits on the tubes instead of the time.
+      variables:
+        digits:
+          type: string
+          description: "Up to 4 characters, 0-9; space, - or _ = blank tube. Right-aligned."
+          example: "1234"
+        blink:
+          type: string
+          default: ""
+          description: "steady, blink 1 Hz, blink 2 Hz or double blink. Empty = keep current."
+          example: "blink 1 Hz"
+        separator:
+          type: string
+          default: ""
+          description: "off, on or blink. Empty = keep current."
+          example: "on"
+        timeout:
+          type: int
+          default: 0
+          description: "Seconds until the clock comes back, 0 = stay until clear_digits."
+          example: "30"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).show_digits(digits, blink, separator, timeout);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Change the blink mode of the shown digits, optionally only for some tubes.
+    - action: set_digit_blink
+      description: Set the blink mode of the custom digits.
+      variables:
+        mode:
+          type: string
+          description: "steady, blink 1 Hz, blink 2 Hz or double blink"
+          example: "blink 2 Hz"
+        tubes:
+          type: string
+          default: ""
+          description: "Tubes that blink, 1 = leftmost, e.g. 34. Empty = all four."
+          example: "34"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_digit_blink(mode, tubes);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Separator neons while custom digits are shown.
+    - action: set_digit_separator
+      description: Set the separator neons while custom digits are shown.
+      variables:
+        mode:
+          type: string
+          description: "off, on or blink"
+          example: "blink"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_digit_separator(mode);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Back to the clock.
+    - action: clear_digits
+      description: Stop showing custom digits and go back to the clock.
+      then:
+        - lambda: 'id(nixie).clear_digits();'
+
+    # ---- clock settings (same as the front panel and web entities, saved in flash) ----
+    # Colon / separator mode, user guide page 6.
+    - action: set_colon_mode
+      description: Set the colon (separator) mode of the clock.
+      variables:
+        mode:
+          type: string
+          description: "0 off, 1 PM indicator, 2 blink every second, 3 blink + double blink when PM (or off, pm, blink, blink pm)"
+          example: "2"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_colon_mode(mode);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # LED backlight brightness, user guide page 4.
+    - action: set_led_brightness
+      description: Set the LED backlight brightness.
+      variables:
+        level:
+          type: int
+          description: "0 (off) to 9 (full)"
+          example: "5"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_led_brightness(level);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Display on/off (tubes, separator and LEDs), same as the "Display" switch.
+    - action: set_display
+      description: Turn the display (tubes, separator, LEDs) on or off.
+      variables:
+        state:
+          type: bool
+          description: "true = display on, false = off"
+          example: "false"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_display(state);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Cathode poisoning prevention effect, user guide page 5.
+    - action: set_effect
+      description: Set the cathode poisoning prevention effect.
+      variables:
+        mode:
+          type: string
+          description: "0 no effects, 1 slot machine every minute, 2 display 2 s / off 8 s (or none, slot machine, pulse)"
+          example: "1"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_effect(mode);'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # Request the NTP time now (also done automatically on every WiFi connect).
+    - action: sync_time
+      description: Synchronize the clock with NTP now.
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).sync_time_now();'
+            error_message: !lambda 'return id(nixie).last_error();'
+
+    # ---- cathode conditioning ----
+    - action: set_cathode_conditioning
+      description: Enable or disable the nightly cathode conditioning.
+      variables:
+        enabled:
+          type: bool
+          description: "true = run every night in the conditioning window, false = never"
+          example: "true"
+      then:
+        - api.respond:
+            success: !lambda 'return id(nixie).set_conditioning_enabled(enabled);'
+            error_message: !lambda 'return id(nixie).last_error();'
+    - action: start_cathode_conditioning
+      description: Run a full cathode conditioning pass now (all digits of all tubes, plus anything owed), regardless of the night window and the Display switch.
+      then:
+        - lambda: 'id(nixie).start_conditioning();'
+    - action: stop_cathode_conditioning
+      description: Stop a running cathode conditioning (a nightly run continues the next night).
+      then:
+        - lambda: 'id(nixie).stop_conditioning();'
+    - action: reset_cathode_conditioning
+      description: Forget the accumulated conditioning time (e.g. after replacing tubes).
+      then:
+        - lambda: 'id(nixie).reset_conditioning();'
+
+ota:
+  - platform: esphome
+    #password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Many ESP32-C3 Super Mini boards only connect reliably at low TX power (antenna/RF layout),
+  # and lower TX power also means lower current peaks on the clock's VCCB rail.  Try raising it
+  # (up to 20dB) only if the WiFi signal is weak.
+  output_power: 8.5dB
+  ap:
+    ssid: "${friendly_name} Setup"
+    password: !secret fallback_ap_password
+  # ---- WiFi DEBUG LOGGING (temporary) ----
+  on_connect:
+    - logger.log:
+        level: INFO
+        format: "WiFi CONNECTED after %.1f s"
+        args: [ "millis() / 1000.0f" ]
+  on_disconnect:
+    - logger.log:
+        level: WARN
+        format: "WiFi DISCONNECTED at %.1f s (reason is logged just above by the wifi component)"
+        args: [ "millis() / 1000.0f" ]
+
+captive_portal:
+
+web_server:
+  port: 80
+  version: 3
+  # auth:
+  #   username: admin
+  #   password: !secret web_password
+
+time:
+  # The clock requests the time as soon as WiFi connects (boot and every reconnect), then
+  # re-synchronizes every update_interval.  Each sync sets the clock immediately (no slewing).
+  - platform: sntp
+    id: sntp_time
+    timezone: ${timezone}
+    update_interval: 4h
+    servers:
+      - 10.0.0.3
+      - 0.us.pool.ntp.org
+      - 1.us.pool.ntp.org
+
+output:
+  - platform: ledc
+    id: led_pwm
+    pin: ${pin_led}
+    frequency: 1000Hz
+    # T21 is a PNP high-side switch: LED_PWM low = LEDs on.
+    inverted: true
+
+binary_sensor:
+  # Front panel buttons, switched to GND (no external pull-ups on the board).
+  # delayed_on_off debounces both edges: the state only changes after it is stable for 30 ms.
+  - platform: gpio
+    id: btn_settings
+    name: Settings Button
+    entity_category: diagnostic
+    pin:
+      number: ${pin_s1}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 30ms
+
+  - platform: gpio
+    id: btn_up
+    name: Up Button
+    entity_category: diagnostic
+    pin:
+      number: ${pin_s2}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 30ms
+
+nixie_clock:
+  id: nixie
+  time_id: sntp_time
+  reset_pin:
+    number: ${pin_res}
+    ignore_strapping_warning: true
+  clock_pin:
+    number: ${pin_clk}
+    ignore_strapping_warning: true
+  clock_enable_pin:
+    number: ${pin_ena}
+    ignore_strapping_warning: true
+  # Listed LEFT to RIGHT as seen from the front.  On the PCB, A1B drives the rightmost tube
+  # and A4B the leftmost, so the list runs A4B..A1B.
+  anode_pins: [ "${pin_a4}", "${pin_a3}", "${pin_a2}", "${pin_a1}" ]
+  separator_pin: ${pin_col}
+  led_output: led_pwm
+  settings_button: btn_settings
+  up_button: btn_up
+
+  # Multiplexing: each tube is lit for on_time, then all anodes are off for blank_time
+  # (anti-ghosting).  4 x (2000 + 200) us = 114 Hz refresh.
+  on_time: 2000us
+  blank_time: 200us
+
+  # Settings, shown and editable in the web interface and stored in flash.
+  clock_mode:
+    name: "Clock Mode"
+    initial_option: "12 hour"
+  led_brightness:
+    name: "LED Brightness"
+    initial_value: 9
+  effect:
+    name: "Cathode Poisoning Prevention"
+  separator_mode:
+    name: "Separator Mode"
+  display:
+    name: "Display"
+  # Diagnostics mode / custom digits (web interface and Home Assistant): while on, the tubes
+  # show the four digits below instead of the time (Digit 1 = leftmost), with the blink and
+  # separator modes below.  Used by the show_digits API action, and to test every cathode.
+  # Always off after a reboot; the front-panel buttons are ignored while it is on.
+  diagnostics:
+    name: "Diagnostics Mode"
+    digits:
+      - name: "Diagnostic Digit 1"
+      - name: "Diagnostic Digit 2"
+      - name: "Diagnostic Digit 3"
+      - name: "Diagnostic Digit 4"
+    blink:
+      name: "Diagnostic Blink"
+    separator:
+      name: "Diagnostic Separator"
+
+  # Night-time cathode conditioning (anti cathode poisoning), R|Z568M rule: for every 60 s a
+  # digit is lit, every other digit of that tube must glow 0.2 s.  The owed time is counted per
+  # tube and digit (and kept across reboots); between the start and end time below, the tubes
+  # light the owed digits until it is paid off, then the clock comes back.  It does not run
+  # while the Display switch is off, a setting page is open or Diagnostics Mode is on.
+  cathode_conditioning:
+    name: "Night Cathode Conditioning"
+    start_time: conditioning_start
+    end_time: conditioning_end
+    # on_period: 60s          # ratio: exercise_time of every other digit ...
+    # exercise_time: 200ms    # ... per on_period a digit is lit
+    # max_debt: 15min         # cap per digit, bounds the length of one night's run
+    # manual_exercise_time: 5s  # "Run" button / API: every digit glows at least this long
+    remaining:
+      name: "Cathode Conditioning Remaining"
+  timezone:
+    name: "Time Zone"
+    initial_option: "US Central"
+    timezones:
+      "UTC": "UTC"
+      "US Eastern": "America/New_York"
+      "US Central": "America/Chicago"
+      "US Mountain": "America/Denver"
+      "US Arizona": "America/Phoenix"
+      "US Pacific": "America/Los_Angeles"
+      "US Alaska": "America/Anchorage"
+      "US Hawaii": "Pacific/Honolulu"
+      "Canada Atlantic": "America/Halifax"
+      "UK / Ireland": "Europe/London"
+      "Central Europe": "Europe/Berlin"
+      "Eastern Europe": "Europe/Helsinki"
+      "India": "Asia/Kolkata"
+      "China": "Asia/Shanghai"
+      "Japan": "Asia/Tokyo"
+      "Australia Eastern": "Australia/Sydney"
+      "New Zealand": "Pacific/Auckland"
+
+# ---- WiFi DEBUG LOGGING (temporary) ----
+# Periodic status line, so a stuck connection is obvious in the log.
+interval:
+  - interval: 15s
+    then:
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - logger.log:
+                level: WARN
+                format: "WiFi still NOT connected, uptime %u s (look for scan results / reason codes above)"
+                args: [ "(unsigned) (millis() / 1000)" ]
+          else:
+            - logger.log:
+                level: INFO
+                format: "WiFi OK, RSSI %d dBm"
+                args: [ "(int) wifi::global_wifi_component->wifi_rssi()" ]
+
+# Night window for the cathode conditioning (editable in the web UI and Home Assistant).
+datetime:
+  - platform: template
+    id: conditioning_start
+    type: time
+    name: "Cathode Conditioning Start"
+    icon: mdi:clock-start
+    optimistic: true
+    restore_value: true
+    initial_value: "02:00:00"
+  - platform: template
+    id: conditioning_end
+    type: time
+    name: "Cathode Conditioning End"
+    icon: mdi:clock-end
+    optimistic: true
+    restore_value: true
+    initial_value: "05:00:00"
+
+# Minimum level of the log output (USB and web UI log), saved in flash.  The options must not
+# go above the logger's compiled `level`.  Until this restores at boot, the compiled level applies.
+select:
+  - platform: template
+    id: log_level
+    name: "Log Level"
+    icon: mdi:bug
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_option: INFO
+    options: [ NONE, ERROR, WARN, INFO, DEBUG, VERBOSE ]
+    on_value:
+      - lambda: |-
+          static const uint8_t LEVELS[] = {ESPHOME_LOG_LEVEL_NONE, ESPHOME_LOG_LEVEL_ERROR,
+                                           ESPHOME_LOG_LEVEL_WARN, ESPHOME_LOG_LEVEL_INFO,
+                                           ESPHOME_LOG_LEVEL_DEBUG, ESPHOME_LOG_LEVEL_VERBOSE};
+          if (logger::global_logger != nullptr && i < sizeof(LEVELS))
+            logger::global_logger->set_log_level(LEVELS[i]);
+
+button:
+  - platform: template
+    name: "Run Slot Machine"
+    icon: mdi:slot-machine
+    on_press:
+      - lambda: 'id(nixie).start_slot_machine();'
+  - platform: template
+    name: "Run Cathode Conditioning"
+    icon: mdi:auto-fix
+    on_press:
+      - lambda: 'id(nixie).start_conditioning();'
+  - platform: template
+    name: "Stop Cathode Conditioning"
+    icon: mdi:stop
+    on_press:
+      - lambda: 'id(nixie).stop_conditioning();'
+  - platform: template
+    name: "Sync Time Now"
+    icon: mdi:clock-check
+    on_press:
+      - lambda: 'id(nixie).sync_time_now();'
+  - platform: restart
+    name: "Restart"
+
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: "IP Address"
+  - platform: version
+    name: "ESPHome Version"
+  # ---- WiFi DEBUG LOGGING (temporary) ----
+  - platform: debug
+    reset_reason:
+      name: "Reset Reason"
