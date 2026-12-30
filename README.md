@@ -1,6 +1,6 @@
 # ESP32 / ESPHome firmware for the MSP430 Nixie v5 clock
 
-Replacement firmware for the "MSP430 Nixie v5" Nixie clock. An ESP-WROOM-32 (for example an
+Replacement firmware for the [MSP430 Nixie v5 Nixie clock kit](https://www.tindie.com/products/robg/msp430-nixie-clock-kit/). An ESP-WROOM-32 (for example an
 ESP32 DevKit) takes the place of the closed-source MSP430G2x53 in its DIP-20 socket. The rest of
 the circuit is not changed.
 
